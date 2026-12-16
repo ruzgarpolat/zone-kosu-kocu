@@ -1,80 +1,147 @@
 package com.zonekocu.app
 
+import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.media.AudioAttributes
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
 
-/** Koşu boyunca nabzı okur ve uyarır; ekran kapansa da çalışsın diye ön plan servisi. */
-class RunService : Service(), SensorEventListener {
+/** Bitmiş bir koşu: özet ekranı ve haftalık plan tikleri için */
+data class RunRecord(
+    val day: Long, // epochDay
+    val kind: Kind,
+    val ms: Long,
+    val meters: Double,
+    val avgHr: Int,
+    val maxHr: Int,
+    val pctTarget: Int,
+    val zoneMs: List<Long>,
+)
+
+/** Koşu boyunca nabzı ve konumu okur, uyarır; ekran kapansa da çalışsın diye ön plan servisi. */
+class RunService : Service(), SensorEventListener, LocationListener {
 
     data class Ui(
         val running: Boolean = false,
+        val paused: Boolean = false,
+        val workout: Workout? = null,
+        val step: Int = 0,
+        val stepLeftMs: Long = 0,
+        val done: Boolean = false, // tüm aşamalar bitti, koşu serbest devam ediyor
         val hr: Int = 0,
         val zone: Int = 0,
-        val target: Int = 0, // 0: serbest (uyarısız)
-        val startedAt: Long = 0,
-        val endedAt: Long = 0,
+        val cue: Cue = Cue.NONE,
+        val activeMs: Long = 0,
+        val meters: Double = 0.0,
+        val paceSec: Int = 0, // km başına saniye; 0: bilinmiyor
         val noContact: Boolean = false,
-        val stats: RunStats? = null, // koşu bitince özet için
-    )
+        val summary: RunRecord? = null,
+    ) {
+        /** Şu anki hedef zone; serbest koşuda 0 */
+        val target get() = workout?.steps?.let { it.getOrNull(step.coerceAtMost(it.size - 1))?.zone } ?: 0
+    }
 
     companion object {
         val ui = MutableStateFlow(Ui())
+        private var next: Workout? = null
 
-        fun start(ctx: Context, target: Int) =
-            ctx.startForegroundService(Intent(ctx, RunService::class.java).putExtra("target", target))
+        fun start(ctx: Context, w: Workout) {
+            next = w
+            ctx.startForegroundService(Intent(ctx, RunService::class.java))
+        }
+
+        fun togglePause(ctx: Context) = ctx.startService(Intent(ctx, RunService::class.java).setAction("pause"))
 
         fun stop(ctx: Context) = ctx.stopService(Intent(ctx, RunService::class.java))
 
-        // Uzun ×3: yavaşla. Kısa ×2: hızlan.
+        // Uzun ×3: yavaşla. Kısa ×2: hızlan. Orta ×3: yeni aşama. Tek uzun: antrenman bitti.
         private val SLOW_DOWN = longArrayOf(0, 500, 200, 500, 200, 500)
         private val SPEED_UP = longArrayOf(0, 120, 120, 120)
+        private val STEP = longArrayOf(0, 250, 150, 250, 150, 250)
+        private val DONE = longArrayOf(0, 900)
     }
 
     private var started = false
     private lateinit var profile: HrProfile
+    private lateinit var workout: Workout
     private var alerter: ZoneAlerter? = null
     private val stats = RunStats()
     private var wakeLock: PowerManager.WakeLock? = null
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
+    private val locations by lazy { getSystemService(LocationManager::class.java) }
     private val vibrator by lazy { getSystemService(Vibrator::class.java) }
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var activeBefore = 0L // duraklatmalardan önce biriken süre
+    private var resumedAt = 0L
+    private var paused = false
+    private var step = 0
+    private var meters = 0.0
+    private var lastLoc: Location? = null
+    private var speed = 0.0 // m/sn, yumuşatılmış
+
+    private val tick = object : Runnable {
+        override fun run() {
+            advance()
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     override fun onBind(intent: Intent?) = null
 
+    private fun activeMs() = activeBefore + if (paused) 0 else SystemClock.elapsedRealtime() - resumedAt
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == "pause") {
+            if (started) togglePause()
+            return START_NOT_STICKY
+        }
         if (started) return START_NOT_STICKY
         started = true
-        val target = intent?.getIntExtra("target", 0) ?: 0
+        workout = next ?: Workout(Kind.FREE, emptyList())
         profile = Prefs.profile(this)
-        alerter = if (target in 1..5) ZoneAlerter(profile.low(target), profile.high(target)) else null
+        alerter = alerterFor(0)
 
+        val gps = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
         val channel = "run"
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(channel, "Koşu", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val notification = NotificationCompat.Builder(this, channel)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("Koşu sürüyor")
+            .setContentTitle("${workout.kind.title} sürüyor")
             .setOngoing(true)
             .setContentIntent(open)
             .build()
-        ServiceCompat.startForeground(this, 1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or
+            (if (gps) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+        ServiceCompat.startForeground(this, 1, notification, type)
 
         val sensor = sensors.getDefaultSensor(Sensor.TYPE_HEART_RATE)
         if (sensor == null) {
@@ -82,13 +149,68 @@ class RunService : Service(), SensorEventListener {
             return START_NOT_STICKY
         }
         sensors.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL)
+        if (gps) locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper())
         // Ekran kapalıyken işlemci uyumasın; aksi halde ölçümler gecikir ve uyarı geç gelir
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "zonekocu:run")
-            .apply { acquire(4 * 60 * 60 * 1000L) }
+            .apply { acquire(5 * 60 * 60 * 1000L) }
 
-        ui.value = Ui(running = true, target = target, startedAt = System.currentTimeMillis())
+        resumedAt = SystemClock.elapsedRealtime()
+        ui.value = Ui(running = true, workout = workout)
+        handler.post(tick)
         return START_NOT_STICKY
+    }
+
+    private fun alerterFor(i: Int): ZoneAlerter? {
+        val z = workout.steps.getOrNull(i)?.zone ?: return null
+        return ZoneAlerter(profile.low(z), profile.high(z), graceMs = if (i == 0) 0 else 45_000)
+    }
+
+    private fun togglePause() {
+        val now = SystemClock.elapsedRealtime()
+        if (paused) {
+            resumedAt = now
+        } else {
+            activeBefore += now - resumedAt
+            stats.pause()
+            lastLoc = null // duraklarken yürünen yol sayılmasın
+        }
+        paused = !paused
+        advance()
+    }
+
+    /** Aşama geçişleri ve ekranın saniyelik güncellemesi */
+    private fun advance() {
+        val active = activeMs()
+        val steps = workout.steps
+        var end = 0L
+        var idx = steps.size
+        for ((i, s) in steps.withIndex()) {
+            end += s.minutes * 60_000L
+            if (active < end) {
+                idx = i
+                break
+            }
+        }
+        if (idx != step && !paused) {
+            if (idx >= steps.size) {
+                buzz(DONE) // son aşamanın uyarıcısı kalır: koşmaya devam edersen yine izler
+            } else {
+                alerter = alerterFor(idx)
+                buzz(STEP)
+            }
+            step = idx
+        }
+        ui.value = ui.value.copy(
+            paused = paused,
+            step = step,
+            done = steps.isNotEmpty() && step >= steps.size,
+            stepLeftMs = (end - active).coerceAtLeast(0),
+            activeMs = active,
+            meters = meters,
+            paceSec = if (speed > 0.8) (1000 / speed).toInt() else 0,
+            cue = if (paused) Cue.NONE else alerter?.showing ?: Cue.NONE,
+        )
     }
 
     override fun onSensorChanged(e: SensorEvent) {
@@ -99,16 +221,26 @@ class RunService : Service(), SensorEventListener {
         }
         val now = SystemClock.elapsedRealtime()
         val zone = profile.zoneOf(hr)
-        stats.add(hr, zone, now)
-        when (alerter?.update(hr, now)) {
-            Cue.SLOW_DOWN -> buzz(SLOW_DOWN)
-            Cue.SPEED_UP -> buzz(SPEED_UP)
-            else -> {}
+        if (!paused) {
+            val target = ui.value.target
+            stats.add(hr, zone, now, inTarget = target > 0 && zone == target)
+            when (alerter?.update(hr, now)) {
+                Cue.SLOW_DOWN -> buzz(SLOW_DOWN)
+                Cue.SPEED_UP -> buzz(SPEED_UP)
+                else -> {}
+            }
         }
-        ui.value = ui.value.copy(hr = hr, zone = zone, noContact = false)
+        ui.value = ui.value.copy(hr = hr, zone = zone, noContact = false, cue = if (paused) Cue.NONE else alerter?.showing ?: Cue.NONE)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onLocationChanged(l: Location) {
+        if (paused || l.accuracy > 25) return // kötü fix mesafeyi şişirir
+        lastLoc?.let { meters += it.distanceTo(l) }
+        lastLoc = l
+        if (l.hasSpeed()) speed = if (speed == 0.0) l.speed.toDouble() else speed * 0.7 + l.speed * 0.3
+    }
 
     // Alarm türü: sessiz mod ve "rahatsız etme" açıkken de titresin
     @Suppress("DEPRECATION")
@@ -118,9 +250,24 @@ class RunService : Service(), SensorEventListener {
     )
 
     override fun onDestroy() {
+        handler.removeCallbacks(tick)
         sensors.unregisterListener(this)
+        locations.removeUpdates(this)
         wakeLock?.takeIf { it.isHeld }?.release()
-        if (started) ui.value = ui.value.copy(running = false, endedAt = System.currentTimeMillis(), stats = stats)
+        if (started) {
+            val r = RunRecord(
+                day = LocalDate.now().toEpochDay(),
+                kind = workout.kind,
+                ms = activeMs(),
+                meters = meters,
+                avgHr = stats.avgHr,
+                maxHr = stats.maxHr,
+                pctTarget = stats.percentInTarget,
+                zoneMs = stats.msInZone.toList(),
+            )
+            if (r.ms >= 60_000) Prefs.addRun(this, r) // yanlışlıkla başlatılanlar geçmişi kirletmesin
+            ui.value = ui.value.copy(running = false, summary = r)
+        }
         super.onDestroy()
     }
 }
@@ -130,5 +277,41 @@ object Prefs {
 
     fun profile(ctx: Context) = prefs(ctx).let { HrProfile(it.getInt("max", 190), it.getInt("rest", 60)) }
 
-    fun save(ctx: Context, p: HrProfile) = prefs(ctx).edit().putInt("max", p.max).putInt("rest", p.rest).apply()
+    fun age(ctx: Context) = prefs(ctx).getInt("age", 30)
+
+    fun save(ctx: Context, p: HrProfile, age: Int) =
+        prefs(ctx).edit().putInt("max", p.max).putInt("rest", p.rest).putInt("age", age).putBoolean("hrSet", true).apply()
+
+    fun hrSet(ctx: Context) = prefs(ctx).getBoolean("hrSet", false)
+
+    fun goal(ctx: Context) = prefs(ctx).getString("goal", null)?.let { runCatching { Goal.valueOf(it) }.getOrNull() }
+
+    fun startMonday(ctx: Context): LocalDate = LocalDate.ofEpochDay(prefs(ctx).getLong("start", 0))
+
+    fun setGoal(ctx: Context, g: Goal) =
+        prefs(ctx).edit().putString("goal", g.name).putLong("start", mondayOf(LocalDate.now()).toEpochDay()).apply()
+
+    fun runs(ctx: Context): List<RunRecord> = runCatching {
+        val a = JSONArray(prefs(ctx).getString("runs", "[]"))
+        (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            val z = o.getJSONArray("z")
+            RunRecord(
+                o.getLong("d"), Kind.valueOf(o.getString("k")), o.getLong("ms"), o.getDouble("m"),
+                o.getInt("hr"), o.getInt("mx"), o.getInt("p"), (0 until z.length()).map { z.getLong(it) },
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun addRun(ctx: Context, r: RunRecord) {
+        val all = (runs(ctx) + r).takeLast(200)
+        val a = JSONArray()
+        all.forEach {
+            a.put(
+                JSONObject().put("d", it.day).put("k", it.kind.name).put("ms", it.ms).put("m", it.meters)
+                    .put("hr", it.avgHr).put("mx", it.maxHr).put("p", it.pctTarget).put("z", JSONArray(it.zoneMs)),
+            )
+        }
+        prefs(ctx).edit().putString("runs", a.toString()).apply()
+    }
 }

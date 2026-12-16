@@ -12,8 +12,8 @@ android {
         applicationId = "com.zonekocu.app"
         minSdk = 30 // Wear OS 3+
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 
     // CI aynı anahtarı önbellekte tutar; böylece yeni sürüm eskisinin üzerine kurulur
@@ -41,5 +41,6 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.wear.compose:compose-material:1.4.0")
     implementation("androidx.wear.compose:compose-foundation:1.4.0")
+    implementation("androidx.wear:wear:1.3.0")
     testImplementation("junit:junit:4.13.2")
 }

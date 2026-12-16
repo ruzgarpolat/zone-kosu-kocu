@@ -60,6 +60,38 @@ class ZonesTest {
         assertEquals(Cue.SPEED_UP, a.update(130, 136_000))
     }
 
+    @Test fun dialPosition() {
+        assertEquals(0f, p.dial(100), 0.001f)
+        assertEquals(0.2f, p.dial(138), 0.001f) // zone 2'nin başı
+        assertEquals(1f, p.dial(220), 0.001f)
+    }
+
+    @Test fun graceSilencesStepStart() {
+        val a = ZoneAlerter(low = 138, high = 150, graceMs = 45_000)
+        a.update(170, 0)
+        assertEquals(Cue.NONE, a.update(170, 30_000)) // aşama yeni başladı
+        assertEquals(Cue.SLOW_DOWN, a.update(170, 46_000))
+        assertEquals(Cue.SLOW_DOWN, a.showing)
+    }
+
+    @Test fun showingHidesSpeedUpDuringWarmUp() {
+        val a = ZoneAlerter(low = 138, high = 150)
+        a.update(110, 0)
+        assertEquals(Cue.NONE, a.showing)
+    }
+
+    @Test fun statsTargetAndPause() {
+        val s = RunStats()
+        s.add(140, 2, 0, inTarget = true)
+        s.add(155, 3, 10_000, inTarget = false)
+        s.pause()
+        s.add(150, 2, 500_000, inTarget = true) // duraklama süresi sayılmaz
+        s.add(150, 2, 520_000, inTarget = true)
+        assertEquals(30_000L, s.msInTarget)
+        assertEquals(30_000L, s.totalMs)
+        assertEquals(155, s.maxHr)
+    }
+
     @Test fun statsCountTimePerZone() {
         val s = RunStats()
         s.add(140, 2, 0)
