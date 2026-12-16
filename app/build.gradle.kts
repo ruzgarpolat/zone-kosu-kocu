@@ -12,8 +12,8 @@ android {
         applicationId = "com.zonekocu.app"
         minSdk = 30 // Wear OS 3+
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
 
     // CI aynı anahtarı önbellekte tutar; böylece yeni sürüm eskisinin üzerine kurulur

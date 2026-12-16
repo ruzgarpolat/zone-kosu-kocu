@@ -104,6 +104,7 @@ class RunService : Service(), SensorEventListener, LocationListener {
     private var meters = 0.0
     private var lastLoc: Location? = null
     private var speed = 0.0 // m/sn, yumuşatılmış
+    private var kmDone = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -186,7 +187,7 @@ class RunService : Service(), SensorEventListener, LocationListener {
         var end = 0L
         var idx = steps.size
         for ((i, s) in steps.withIndex()) {
-            end += s.minutes * 60_000L
+            end = if (s.minutes == 0) Long.MAX_VALUE else end + s.minutes * 60_000L // 0 dk: süresiz
             if (active < end) {
                 idx = i
                 break
@@ -201,10 +202,15 @@ class RunService : Service(), SensorEventListener, LocationListener {
             }
             step = idx
         }
+        val goal = workout.km
+        if (goal != null && !kmDone && meters >= goal * 1000) {
+            kmDone = true
+            buzz(DONE)
+        }
         ui.value = ui.value.copy(
             paused = paused,
             step = step,
-            done = steps.isNotEmpty() && step >= steps.size,
+            done = kmDone || (steps.isNotEmpty() && step >= steps.size),
             stepLeftMs = (end - active).coerceAtLeast(0),
             activeMs = active,
             meters = meters,
@@ -284,12 +290,28 @@ object Prefs {
 
     fun hrSet(ctx: Context) = prefs(ctx).getBoolean("hrSet", false)
 
-    fun goal(ctx: Context) = prefs(ctx).getString("goal", null)?.let { runCatching { Goal.valueOf(it) }.getOrNull() }
+    fun runner(ctx: Context): Runner? = prefs(ctx).let {
+        if (!it.contains("days")) return null
+        Runner(
+            easyKm = it.getFloat("easy", 0f).toDouble(),
+            maxKm = it.getFloat("maxKm", 0f).toDouble(),
+            days = it.getInt("days", 3),
+            targetKm = it.getFloat("target", -1f).toDouble().takeIf { t -> t > 0 },
+            months = it.getInt("months", 3),
+        )
+    }
 
     fun startMonday(ctx: Context): LocalDate = LocalDate.ofEpochDay(prefs(ctx).getLong("start", 0))
 
-    fun setGoal(ctx: Context, g: Goal) =
-        prefs(ctx).edit().putString("goal", g.name).putLong("start", mondayOf(LocalDate.now()).toEpochDay()).apply()
+    /** Yeni hedef: rota bu haftanın pazartesisinden başlar */
+    fun setRunner(ctx: Context, r: Runner) = prefs(ctx).edit()
+        .putFloat("easy", r.easyKm.toFloat())
+        .putFloat("maxKm", r.maxKm.toFloat())
+        .putInt("days", r.days)
+        .putFloat("target", (r.targetKm ?: -1.0).toFloat())
+        .putInt("months", r.months)
+        .putLong("start", mondayOf(LocalDate.now()).toEpochDay())
+        .apply()
 
     fun runs(ctx: Context): List<RunRecord> = runCatching {
         val a = JSONArray(prefs(ctx).getString("runs", "[]"))

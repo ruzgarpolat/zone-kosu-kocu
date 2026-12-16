@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,10 +12,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,15 +50,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.items
+import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
 import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
-import androidx.wear.compose.material.Chip
-import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
 import kotlinx.coroutines.delay
@@ -90,6 +94,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Sade: siyah zemin, beyaz yazı, gri ikincil; renk sadece zone'u anlatırken
+private val GRAY = Color(0xFF9A9A9A)
+private val DIM = Color(0xFF5E5E5E)
+private val LINE = Color(0xFF262626)
 private val ZONE_COLORS = listOf(
     Color(0xFF9AA4B1), // zone altı / serbest
     Color(0xFF378ADD),
@@ -101,18 +109,18 @@ private val ZONE_COLORS = listOf(
 private val ALERT_BG = mapOf(Cue.SLOW_DOWN to Color(0xFF501313), Cue.SPEED_UP to Color(0xFF042C53))
 
 private fun mmss(ms: Long) = "%d:%02d".format(ms / 60_000, ms / 1000 % 60)
-private fun km(m: Double) = String.format(Locale("tr"), "%.2f km", m / 1000)
-private fun pace(sec: Int) = if (sec <= 0 || sec > 20 * 60) "--:-- /km" else "%d:%02d /km".format(sec / 60, sec % 60)
+private fun km2(m: Double) = String.format(Locale("tr"), "%.2f", m / 1000)
+private fun pace(sec: Int) = if (sec <= 0 || sec > 20 * 60) "--:--" else "%d:%02d".format(sec / 60, sec % 60)
 
 @Composable
 fun App(ambient: MutableState<Boolean>) {
     val ctx = LocalContext.current
     val run by RunService.ui.collectAsState()
     var profile by remember { mutableStateOf(Prefs.profile(ctx)) }
-    var goal by remember { mutableStateOf(Prefs.goal(ctx)) }
-    var screen by remember { mutableStateOf(if (goal == null) "goal" else "home") }
+    var runner by remember { mutableStateOf(Prefs.runner(ctx)) }
+    var screen by remember { mutableStateOf(if (runner == null) "setup" else "home") }
     var pending by remember { mutableStateOf<Workout?>(null) }
-    var runsVersion by remember { mutableIntStateOf(0) } // koşu bitince planı yeniden hesapla
+    var runsVersion by remember { mutableIntStateOf(0) } // koşu bitince tikleri yeniden hesapla
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         val w = pending
         if (granted[Manifest.permission.BODY_SENSORS] == true && w != null) RunService.start(ctx, w)
@@ -123,6 +131,13 @@ fun App(ambient: MutableState<Boolean>) {
         add(Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
+    val start: (Workout) -> Unit = {
+        pending = it
+        ask.launch(perms)
+    }
+    val r = runner
+
+    BackHandler(enabled = !run.running && run.summary == null && screen != "home" && r != null) { screen = "home" }
 
     when {
         run.running -> RunScreen(run, profile, ambient.value)
@@ -130,9 +145,9 @@ fun App(ambient: MutableState<Boolean>) {
             RunService.ui.value = RunService.Ui()
             runsVersion++
         }
-        screen == "goal" -> GoalScreen {
-            Prefs.setGoal(ctx, it)
-            goal = it
+        screen == "setup" || r == null -> SetupScreen {
+            Prefs.setRunner(ctx, it)
+            runner = it
             screen = if (Prefs.hrSet(ctx)) "home" else "hr"
         }
         screen == "hr" -> SettingsScreen(profile, Prefs.age(ctx)) { p, age ->
@@ -140,153 +155,269 @@ fun App(ambient: MutableState<Boolean>) {
             profile = p
             screen = "home"
         }
+        screen == "route" -> RouteScreen(r!!, route(r), weekNumber(Prefs.startMonday(ctx), LocalDate.now()))
         else -> {
-            val g = goal ?: Goal.START
-            val week = weekNumber(Prefs.startMonday(ctx), LocalDate.now())
             val runs = remember(runsVersion) { Prefs.runs(ctx) }
             HomeScreen(
-                goal = g,
-                week = week,
+                r = r!!,
+                week = weekNumber(Prefs.startMonday(ctx), LocalDate.now()),
                 runs = runs,
                 p = profile,
-                onStart = {
-                    pending = it
-                    ask.launch(perms)
-                },
-                onGoal = { screen = "goal" },
-                onHr = { screen = "hr" },
+                onStart = start,
+                go = { screen = it },
             )
         }
     }
 }
 
+// ---------- Ortak parçalar ----------
+
+/** Tek belirgin eylem: beyaz hap, siyah kalın yazı */
 @Composable
-fun GoalScreen(onPick: (Goal) -> Unit) {
-    ScalingLazyColumn(Modifier.fillMaxSize()) {
-        item { Text("Amacın ne?", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
-        items(Goal.entries) { g ->
-            Chip(
-                onClick = { onPick(g) },
-                label = { Text(g.title) },
-                secondaryLabel = { Text(g.desc) },
-                colors = ChipDefaults.secondaryChipColors(),
-                modifier = Modifier.fillMaxWidth(),
+fun PrimaryPill(text: String, onClick: () -> Unit) {
+    Box(
+        Modifier.padding(top = 8.dp).clip(RoundedCornerShape(50)).background(Color.White)
+            .clickable(onClick = onClick).padding(horizontal = 28.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+}
+
+/** Düz liste satırı: kart yok, altında ince çizgi */
+@Composable
+fun ListRow(title: String, subtitle: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (subtitle != null) Text(subtitle, color = GRAY, fontSize = 12.sp)
+            }
+            trailing?.invoke()
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(LINE))
+    }
+}
+
+@Composable
+fun Label(text: String, size: TextUnit = 12.sp, color: Color = GRAY) =
+    Text(text, color = color, fontSize = size, textAlign = TextAlign.Center)
+
+@Composable
+fun Big(text: String, size: TextUnit, color: Color = Color.White) =
+    Text(text, color = color, fontSize = size, fontWeight = FontWeight.Black, textAlign = TextAlign.Center, lineHeight = size)
+
+/** Haftalık tikler: dolu beyaz = yapıldı */
+@Composable
+fun Ticks(done: Int, total: Int) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.semantics { contentDescription = "$total koşudan $done yapıldı" },
+    ) {
+        repeat(total) { i ->
+            Box(
+                Modifier.size(9.dp).clip(CircleShape)
+                    .then(if (i < done) Modifier.background(Color.White) else Modifier.border(1.5.dp, DIM, CircleShape)),
             )
         }
     }
 }
 
+// ---------- Sorular ----------
+
 @Composable
-fun HomeScreen(
-    goal: Goal,
-    week: Int,
-    runs: List<RunRecord>,
-    p: HrProfile,
-    onStart: (Workout) -> Unit,
-    onGoal: () -> Unit,
-    onHr: () -> Unit,
-) {
-    val items = plan(goal, week)
-    val monday = mondayOf(LocalDate.now()).toEpochDay()
-    val doneKinds = runs.filter { it.day >= monday && it.ms >= 10 * 60_000 && it.kind != Kind.FREE }.map { it.kind }
-    val done = doneFlags(items, doneKinds)
-    // Önce yapılmamışlar; ilki "sıradaki"
-    val order = items.indices.sortedBy { done[it] }
-    ScalingLazyColumn(Modifier.fillMaxSize()) {
+fun SetupScreen(onDone: (Runner) -> Unit) {
+    var step by remember { mutableIntStateOf(0) }
+    var easy by remember { mutableDoubleStateOf(0.0) }
+    var max by remember { mutableDoubleStateOf(0.0) }
+    var days by remember { mutableIntStateOf(3) }
+    var target by remember { mutableStateOf<Double?>(null) }
+    var months by remember { mutableIntStateOf(3) }
+    BackHandler(enabled = step > 0) { step = if (step == 5 && target == null) 3 else step - 1 }
+
+    when (step) {
+        0 -> Question("Aralıksız, rahat kaç km koşabiliyorsun?", listOf(
+            "Henüz koşamıyorum" to 0.0, "1–2 km" to 1.5, "3–5 km" to 4.0, "5–10 km" to 7.0, "10 km üstü" to 12.0,
+        )) { easy = it; step = 1 }
+        1 -> Question("Kendini zorlasan en fazla kaç km?", listOf(
+            "1–2 km" to 1.5, "3–5 km" to 4.0, "5–10 km" to 7.0, "10–15 km" to 12.0, "20 km üstü" to 21.0,
+        ).filter { it.second >= easy }) { max = it; step = 2 }
+        2 -> Question("Haftada kaç gün koşabilirsin?", (2..5).map { "$it gün" to it }) { days = it; step = 3 }
+        3 -> Question("Hedefin ne?", listOf(
+            "5 km" to 5.0, "10 km" to 10.0, "Yarı maraton · 21,1 km" to 21.1, "Maraton · 42,2 km" to 42.2,
+            "Mesafe yok, formda kalmak" to -1.0,
+        )) {
+            target = it.takeIf { t -> t > 0 }
+            step = if (target == null) 5 else 4
+        }
+        4 -> Question("Kaç ay içinde?", listOf(1, 2, 3, 4, 6, 9, 12).map { "$it ay" to it }) { months = it; step = 5 }
+        else -> RouteResult(Runner(easy, max, days, target, months), onDone) { step = 3 }
+    }
+}
+
+@Composable
+fun <T> Question(title: String, options: List<Pair<String, T>>, onPick: (T) -> Unit) {
+    ScalingLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 24.dp)) {
+        item { Big(title, 17.sp) }
+        items(options) { (label, value) -> ListRow(label) { onPick(value) } }
+    }
+}
+
+@Composable
+fun RouteResult(r: Runner, onDone: (Runner) -> Unit, onBackToGoal: () -> Unit) {
+    val rt = route(r)
+    val alt = if (rt.feasible) null else reachableTarget(r)
+    ScalingLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 24.dp)) {
+        if (rt.feasible) {
+            item { Label(if (r.targetKm == null) "Formda kal" else "${fmtKm(r.targetKm)} km hedefi") }
+            item { Big("${rt.weeks.size} hafta", 34.sp) }
+            item {
+                Label(
+                    "Uzun koşu ${fmtKm(rt.weeks.first().longKm)} → ${fmtKm(rt.weeks.maxOf { it.longKm })} km\nHaftada ${r.days} gün",
+                    13.sp,
+                )
+            }
+            item { PrimaryPill("Başla") { onDone(r) } }
+        } else {
+            item { Big("Bu süre kısa", 22.sp) }
+            item {
+                Label(
+                    "${fmtKm(r.targetKm!!)} km için ${r.months} ay sakatlık riski taşır. En az ${rt.monthsNeeded} ay öneririm.",
+                    13.sp,
+                )
+            }
+            item { PrimaryPill("${rt.monthsNeeded} ay yap") { onDone(r.copy(months = rt.monthsNeeded)) } }
+            if (alt != null) item { ListRow("${r.months} ayda ${fmtKm(alt)} km", "Bu sürede yetişir") { onDone(r.copy(targetKm = alt)) } }
+            item { ListRow("Hedefi değiştir", onClick = onBackToGoal) }
+        }
         item {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Hafta $week · ${done.count { it }}/${items.size}", fontWeight = FontWeight.Bold)
-                Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    done.sortedDescending().forEach { d ->
-                        Box(
-                            Modifier.size(width = 18.dp, height = 5.dp)
-                                .background(if (d) ZONE_COLORS[2] else Color(0xFF3A3A3A), RoundedCornerShape(3.dp)),
-                        )
-                    }
+            Label("Sakatlık ya da sağlık sorunun varsa önce bir uzmana danış.", 11.sp, DIM)
+        }
+    }
+}
+
+// ---------- Ana ekran ----------
+
+@Composable
+fun HomeScreen(r: Runner, week: Int, runs: List<RunRecord>, p: HrProfile, onStart: (Workout) -> Unit, go: (String) -> Unit) {
+    val rt = route(r)
+    val finished = week > rt.weeks.size
+    val w = rt.weeks[(week - 1).coerceAtMost(rt.weeks.size - 1)]
+    val items = sessions(r, w, week)
+    val monday = mondayOf(LocalDate.now()).toEpochDay()
+    val doneKinds = runs.filter { it.day >= monday && it.ms >= 5 * 60_000 && it.kind != Kind.FREE }.map { it.kind }
+    val done = doneFlags(items, doneKinds)
+    val next = items.indices.firstOrNull { !done[it] }?.let { items[it] }
+    val groups = items.indices.groupBy { items[it].kind }
+
+    ScalingLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 20.dp)) {
+        item {
+            Label(
+                if (finished) "Rota tamamlandı"
+                else "Hafta $week/${rt.weeks.size}" + (w.type.label.takeIf { it.isNotEmpty() }?.let { " · $it" } ?: ""),
+            )
+        }
+        when {
+            finished -> {
+                item { Big("Hedefine ulaştın", 22.sp) }
+                item { PrimaryPill("Yeni hedef") { go("setup") } }
+            }
+            next == null -> {
+                item { Big("Bu hafta tamam", 22.sp) }
+                item { Label("Pazartesi yeni hafta başlıyor", 13.sp) }
+            }
+            else -> {
+                item { Big(next.kind.title, 26.sp) }
+                item {
+                    Label(next.subtitle + if (next.km != null && next.kind != Kind.RACE) " · ${p.low(2)}–${p.high(2)}" else "", 13.sp)
                 }
+                item { PrimaryPill("Başla") { onStart(next) } }
             }
         }
-        items(order) { i ->
-            val w = items[i]
-            val d = done[i]
-            Chip(
-                onClick = { onStart(w) },
-                icon = { Check(d) },
-                label = { Text(w.kind.title) },
-                secondaryLabel = { Text(w.subtitle + if (w.kind == Kind.SLOW || w.kind == Kind.LONG) " · ${p.low(2)}–${p.high(2)}" else "") },
-                colors = if (d) ChipDefaults.secondaryChipColors() else ChipDefaults.chipColors(
-                    backgroundColor = ZONE_COLORS[w.mainZone],
-                    contentColor = Color.Black,
-                    secondaryContentColor = Color.Black,
-                    iconColor = Color.Black,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            )
+        item { Spacer(Modifier.height(10.dp)) }
+        item { Label("Bu hafta · ${done.count { it }}/${items.size}") }
+        items(groups.entries.toList()) { (kind, idx) ->
+            val first = items[idx.first()]
+            ListRow(kind.title, first.subtitle, trailing = { Ticks(idx.count { done[it] }, idx.size) }) {
+                onStart(items[idx.firstOrNull { !done[it] } ?: idx.first()])
+            }
         }
+        item { ListRow(Kind.FREE.title, "Uyarısız, sadece kayıt") { onStart(workout(Kind.FREE, week)) } }
         item {
-            Chip(
-                onClick = { onStart(workout(Kind.FREE, week)) },
-                label = { Text(Kind.FREE.title) },
-                secondaryLabel = { Text("Uyarısız, sadece kayıt") },
-                colors = ChipDefaults.secondaryChipColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            ListRow(
+                "Yol haritası",
+                (r.targetKm?.let { "${fmtKm(it)} km · " } ?: "Formda kal · ") + "${rt.weeks.size} hafta",
+            ) { go("route") }
         }
-        runs.lastOrNull()?.let { r ->
+        item { ListRow("Hedefi değiştir") { go("setup") } }
+        item { ListRow("Nabız ayarları", "Maks ${p.max} · Dinlenme ${p.rest}") { go("hr") } }
+        runs.lastOrNull()?.let { last ->
             item {
-                Text(
-                    "Son: ${r.kind.title} · ${mmss(r.ms)}" + if (r.kind != Kind.FREE) " · %${r.pctTarget} hedefte" else "",
-                    fontSize = 12.sp,
-                    color = Color(0xFFB3B3B3),
-                    textAlign = TextAlign.Center,
+                Label(
+                    "Son: ${last.kind.title} · ${mmss(last.ms)}" + if (last.meters > 50) " · ${km2(last.meters)} km" else "",
+                    11.sp,
+                    DIM,
                 )
             }
         }
-        item {
-            Chip(
-                onClick = onGoal,
-                label = { Text("Amacım") },
-                secondaryLabel = { Text(goal.title) },
-                colors = ChipDefaults.secondaryChipColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        item {
-            Chip(
-                onClick = onHr,
-                label = { Text("Nabız ayarları") },
-                secondaryLabel = { Text("Maks ${p.max} · Dinlenme ${p.rest}") },
-                colors = ChipDefaults.secondaryChipColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
+    }
+}
+
+// ---------- Yol haritası ----------
+
+@Composable
+fun RouteScreen(r: Runner, rt: Route, week: Int) {
+    val peak = rt.weeks.maxOf { it.longKm }
+    val state = rememberScalingLazyListState(initialCenterItemIndex = (week + 1).coerceAtMost(rt.weeks.size + 1))
+    ScalingLazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 20.dp)) {
+        item { Big("Yol haritası", 18.sp) }
+        item { Label((r.targetKm?.let { "${fmtKm(it)} km hedefi · " } ?: "") + "haftalık uzun koşu", 12.sp) }
+        items(rt.weeks.indices.toList()) { i ->
+            val wk = rt.weeks[i]
+            val now = i + 1 == week
+            val color = when {
+                now -> Color.White
+                i + 1 < week -> DIM
+                wk.type == WeekType.RACE -> ZONE_COLORS[3]
+                else -> Color(0xFF3A3A3A)
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("H${i + 1}", fontSize = 11.sp, color = if (now) Color.White else GRAY, modifier = Modifier.width(30.dp))
+                Box(Modifier.weight(1f)) {
+                    Box(
+                        Modifier.fillMaxWidth((wk.longKm / peak).toFloat().coerceIn(0.05f, 1f)).height(if (now) 8.dp else 6.dp)
+                            .background(color, RoundedCornerShape(3.dp)),
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    fmtKm(wk.longKm) + (wk.type.label.takeIf { it.isNotEmpty() }?.let { "\n$it" } ?: ""),
+                    fontSize = 11.sp,
+                    color = if (now) Color.White else GRAY,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.width(70.dp),
+                )
+            }
         }
     }
 }
 
-/** Plandaki maddenin yanındaki tik */
-@Composable
-fun Check(done: Boolean) {
-    Box(
-        Modifier.size(22.dp).clip(CircleShape)
-            .then(if (done) Modifier.background(ZONE_COLORS[2]) else Modifier.border(2.dp, Color.Black, CircleShape))
-            .semantics { contentDescription = if (done) "Bu hafta yapıldı" else "Yapılmadı" },
-        contentAlignment = Alignment.Center,
-    ) { if (done) Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-}
+// ---------- Koşu ----------
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RunScreen(run: RunService.Ui, p: HrProfile, ambient: Boolean) {
     val ctx = LocalContext.current
-    val step = run.workout?.steps?.getOrNull(run.step)
+    val wo = run.workout
     val time = mmss(run.activeMs)
+    val goalKm = wo?.km
+    val main = if (goalKm != null) "${km2(run.meters)} / ${fmtKm(goalKm)} km" else time
+    val second = if (goalKm != null) "$time · ${pace(run.paceSec)} /km" else "${km2(run.meters)} km · ${pace(run.paceSec)} /km"
 
     if (ambient) {
-        // Düşük güç: siyah zemin, ince yazı, renk yok
+        // Düşük güç: siyah zemin, renk yok
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text(if (run.zone == 0) "zone altı" else "Zone ${run.zone}", color = Color.Gray, fontSize = 16.sp)
-            Text(if (run.hr == 0) "--" else "${run.hr}", color = Color.White, fontSize = 52.sp)
-            Text("$time · ${km(run.meters)}", color = Color.Gray, fontSize = 14.sp)
+            Label(if (run.zone == 0) "zone altı" else "Zone ${run.zone}", 14.sp)
+            Text(if (run.hr == 0) "--" else "${run.hr}", color = Color.White, fontSize = 60.sp)
+            Label(main, 14.sp)
         }
         return
     }
@@ -298,44 +429,42 @@ fun RunScreen(run: RunService.Ui, p: HrProfile, ambient: Boolean) {
             hint = false
         }
     }
-    val bg = if (run.paused) Color(0xFF2C2C2C) else ALERT_BG[run.cue] ?: Color.Black
+    val bg = if (run.paused) Color(0xFF1F1F1F) else ALERT_BG[run.cue] ?: Color.Black
     val target = run.target
+    val step = wo?.steps?.getOrNull(run.step)
     Box(Modifier.fillMaxSize().background(bg), contentAlignment = Alignment.Center) {
-        Dial(p, run.hr, target, Modifier.fillMaxSize().padding(3.dp))
+        Dial(p, run.hr, target, Modifier.fillMaxSize().padding(4.dp))
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 when {
                     run.paused -> "Duraklatıldı"
                     run.noContact -> "Saati sıkılaştır"
-                    run.hr == 0 -> "Nabız aranıyor…"
+                    run.hr == 0 -> "Nabız aranıyor"
                     run.cue == Cue.SLOW_DOWN -> "Yavaşla"
                     run.cue == Cue.SPEED_UP -> "Hızlan"
                     run.zone == 0 -> "Zone altı"
-                    else -> "Zone ${run.zone} · ${ZONE_NAMES[run.zone]}"
+                    else -> "Zone ${run.zone}"
                 },
                 color = when (run.cue) {
                     Cue.SLOW_DOWN -> Color(0xFFF09595)
                     Cue.SPEED_UP -> Color(0xFF85B7EB)
-                    else -> ZONE_COLORS[run.zone]
+                    else -> if (run.paused) GRAY else ZONE_COLORS[run.zone]
                 },
                 fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
             )
-            Text(if (run.hr == 0) "--" else "${run.hr}", fontSize = 46.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Text(
+            Big(if (run.hr == 0) "--" else "${run.hr}", 58.sp)
+            Text(main, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Label(
                 when {
                     hint -> "Bitirmek için basılı tut"
-                    run.done -> "Antrenman tamam"
-                    step != null && run.workout!!.steps.size > 1 -> "${step.label} · ${mmss(run.stepLeftMs)}"
-                    target > 0 -> "hedef ${p.low(target)}–${p.high(target)}"
-                    else -> "serbest"
+                    run.done -> "Hedef tamam · $second"
+                    step != null && (wo?.steps?.size ?: 0) > 1 -> "${step.label} · ${mmss(run.stepLeftMs)}"
+                    else -> second
                 },
-                fontSize = 12.sp,
-                color = Color(0xFFD1D1D1),
+                12.sp,
             )
-            Text("$time · ${km(run.meters)}", fontSize = 14.sp, color = Color.White)
-            Text(pace(run.paceSec), fontSize = 12.sp, color = Color(0xFFB3B3B3))
-            Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Pill(if (run.paused) "Devam" else "Durdur", Modifier.combinedClickable(onClick = { RunService.togglePause(ctx) }))
                 Pill(
                     "Bitir",
@@ -353,95 +482,84 @@ fun RunScreen(run: RunService.Ui, p: HrProfile, ambient: Boolean) {
 @Composable
 fun Pill(text: String, modifier: Modifier) {
     Box(
-        Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF3A3A3A)).then(modifier)
-            .size(width = 58.dp, height = 30.dp),
+        Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF262626)).then(modifier)
+            .size(width = 60.dp, height = 32.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, fontSize = 11.sp, color = Color.White) }
+    ) { Text(text, fontSize = 12.sp, color = Color.White) }
 }
 
-/** Kenarda 5 zone dilimi (270°), hedef kalın, nabız bir ibreyle */
+/** Kenarda ince 5 zone dilimi (270°), hedef kalın, nabız beyaz nokta */
 @Composable
 fun Dial(p: HrProfile, hr: Int, target: Int, modifier: Modifier) {
     Canvas(modifier) {
-        val stroke = 7.dp.toPx()
-        val thick = 11.dp.toPx()
+        val thin = 4.dp.toPx()
+        val thick = 8.dp.toPx()
         val r = size.minDimension / 2 - thick
         val topLeft = Offset(center.x - r, center.y - r)
         val arc = Size(r * 2, r * 2)
         for (z in 1..5) {
             val on = z == target
             drawArc(
-                color = ZONE_COLORS[z].copy(alpha = if (on || target == 0) 1f else 0.35f),
+                color = ZONE_COLORS[z].copy(alpha = if (on || target == 0) 1f else 0.3f),
                 startAngle = 135f + (z - 1) * 54f + 1.5f,
                 sweepAngle = 51f,
                 useCenter = false,
                 topLeft = topLeft,
                 size = arc,
-                style = Stroke(if (on) thick else stroke),
+                style = Stroke(if (on) thick else thin),
             )
         }
         if (hr > 0) {
             val a = Math.toRadians(135.0 + 270.0 * p.dial(hr))
             val c = Offset(center.x + r * cos(a).toFloat(), center.y + r * sin(a).toFloat())
-            drawCircle(Color.Black, radius = 9.dp.toPx(), center = c)
-            drawCircle(Color.White, radius = 6.dp.toPx(), center = c)
+            drawCircle(Color.Black, radius = 8.dp.toPx(), center = c)
+            drawCircle(Color.White, radius = 5.dp.toPx(), center = c)
         }
     }
 }
 
+// ---------- Özet ----------
+
 @Composable
 fun SummaryScreen(r: RunRecord, onDone: () -> Unit) {
     val total = r.zoneMs.sum().coerceAtLeast(1)
-    ScalingLazyColumn(Modifier.fillMaxSize()) {
+    val zoned = r.kind != Kind.FREE && r.kind != Kind.RACE
+    ScalingLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 20.dp)) {
+        item { Label(r.kind.title) }
+        item { Big(if (r.meters > 50) "${km2(r.meters)} km" else mmss(r.ms), 32.sp) }
         item {
-            Text(
-                "${r.kind.title} · ${mmss(r.ms)}" + if (r.meters > 50) " · ${km(r.meters)}" else "",
-                fontSize = 12.sp,
-                color = Color(0xFFB3B3B3),
-                textAlign = TextAlign.Center,
+            Label(
+                mmss(r.ms) + if (r.meters > 200) " · ${pace((r.ms / 1000 / (r.meters / 1000)).roundToInt())} /km" else "",
+                13.sp,
             )
         }
-        if (r.kind != Kind.FREE) {
-            item {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("%${r.pctTarget}", fontSize = 34.sp, fontWeight = FontWeight.Bold, color = ZONE_COLORS[2])
-                    Text("hedef zone'da", fontSize = 12.sp)
-                }
-            }
-        }
-        items((1..5).toList() + listOf(0)) { z ->
+        if (zoned) item { Text("%${r.pctTarget} hedef zone'da", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+        items((1..5).toList()) { z ->
             val ms = r.zoneMs.getOrElse(z) { 0L }
-            if (z == 0 && ms == 0L) return@items
-            Row(Modifier.fillMaxWidth(0.85f), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (z == 0) "Altı" else "Z$z", fontSize = 11.sp, color = Color(0xFFB3B3B3), modifier = Modifier.width(28.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Z$z", fontSize = 11.sp, color = GRAY, modifier = Modifier.width(24.dp))
                 Box(Modifier.weight(1f)) {
                     Box(
-                        Modifier.fillMaxWidth((ms.toFloat() / total).coerceAtLeast(0.02f)).height(9.dp)
+                        Modifier.fillMaxWidth((ms.toFloat() / total).coerceAtLeast(0.02f)).height(6.dp)
                             .background(ZONE_COLORS[z], RoundedCornerShape(3.dp)),
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-                Text(mmss(ms), fontSize = 11.sp, modifier = Modifier.width(38.dp), textAlign = TextAlign.End)
+                Text(mmss(ms), fontSize = 11.sp, color = GRAY, modifier = Modifier.width(40.dp), textAlign = TextAlign.End)
             }
         }
-        item {
-            Text(
-                "ort. ${r.avgHr} · maks ${r.maxHr} bpm" +
-                    if (r.meters > 200) "\nort. tempo ${pace((r.ms / 1000 / (r.meters / 1000)).roundToInt())}" else "",
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
-        }
-        item { Chip(onClick = onDone, label = { Text("Tamam") }, modifier = Modifier.fillMaxWidth()) }
+        item { Label("ort. ${r.avgHr} · maks ${r.maxHr} bpm", 12.sp) }
+        item { PrimaryPill("Tamam", onDone) }
     }
 }
+
+// ---------- Nabız ayarları ----------
 
 @Composable
 fun SettingsScreen(start: HrProfile, startAge: Int, onSave: (HrProfile, Int) -> Unit) {
     var p by remember { mutableStateOf(start) }
     var age by remember { mutableIntStateOf(startAge) }
-    ScalingLazyColumn(Modifier.fillMaxSize()) {
-        item { Text("Nabız ayarları", fontWeight = FontWeight.Bold) }
+    ScalingLazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 20.dp)) {
+        item { Big("Nabız ayarları", 17.sp) }
         item {
             NumberRow("Yaş", age) {
                 age = it.coerceIn(10, 90)
@@ -452,28 +570,26 @@ fun SettingsScreen(start: HrProfile, startAge: Int, onSave: (HrProfile, Int) -> 
         item { NumberRow("Maks nabız", p.max) { p = p.copy(max = it.coerceIn(p.rest + 40, 230)) } }
         item { NumberRow("Dinlenme nabzı", p.rest) { p = p.copy(rest = it.coerceIn(30, p.max - 40)) } }
         item {
-            Text(
-                "Zone 2: ${p.low(2)}–${p.high(2)}\nDinlenme nabzını Samsung Health'te görebilirsin",
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
+            Label("Zone 2: ${p.low(2)}–${p.high(2)}\nDinlenme nabzı: Samsung Health › Nabız", 12.sp)
         }
-        item { Chip(onClick = { onSave(p, age) }, label = { Text("Kaydet") }, modifier = Modifier.fillMaxWidth()) }
+        item { PrimaryPill("Kaydet") { onSave(p, age) } }
     }
 }
 
 @Composable
 fun NumberRow(label: String, value: Int, onChange: (Int) -> Unit) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, fontSize = 12.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Label(label)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(
                 onClick = { onChange(value - 1) },
+                colors = ButtonDefaults.secondaryButtonColors(),
                 modifier = Modifier.size(ButtonDefaults.SmallButtonSize).semantics { contentDescription = "$label azalt" },
             ) { Text("−") }
-            Text("$value", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Big("$value", 26.sp)
             Button(
                 onClick = { onChange(value + 1) },
+                colors = ButtonDefaults.secondaryButtonColors(),
                 modifier = Modifier.size(ButtonDefaults.SmallButtonSize).semantics { contentDescription = "$label artır" },
             ) { Text("+") }
         }
