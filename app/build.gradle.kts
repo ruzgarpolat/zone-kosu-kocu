@@ -1,0 +1,45 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.zonekocu.app"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.zonekocu.app"
+        minSdk = 30 // Wear OS 3+
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1"
+    }
+
+    // CI aynı anahtarı önbellekte tutar; böylece yeni sürüm eskisinin üzerine kurulur
+    val ci = file(System.getenv("SIGNING_KEYSTORE") ?: "none")
+    if (ci.exists()) {
+        signingConfigs.create("ci") {
+            storeFile = ci
+            storePassword = "zonekocu"
+            keyAlias = "zonekocu"
+            keyPassword = "zonekocu"
+        }
+        buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("ci")
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { compose = true }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.wear.compose:compose-material:1.4.0")
+    implementation("androidx.wear.compose:compose-foundation:1.4.0")
+    testImplementation("junit:junit:4.13.2")
+}
