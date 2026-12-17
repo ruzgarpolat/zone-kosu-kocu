@@ -280,7 +280,10 @@ class RunService : Service(), SensorEventListener, LocationListener {
             )
             if (r.ms >= 60_000) { // yanlışlıkla başlatılanlar geçmişi kirletmesin
                 Prefs.addRun(this, r)
-                HealthWrite.save(this, "Zone Koçu · ${workout.kind.title}", startedAt, java.time.Instant.now(), meters, hrSamples.toList())
+                val end = java.time.Instant.now()
+                val title = "Zone Koçu · ${workout.kind.title}"
+                HealthWrite.save(this, title, startedAt, end, meters, hrSamples.toList())
+                PhoneSync.send(this, title, startedAt, end, meters, hrSamples.toList(), r.zoneMs)
             }
             ui.value = ui.value.copy(running = false, summary = r)
         }

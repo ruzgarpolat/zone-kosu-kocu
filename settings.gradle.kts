@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "ZoneKocu"
-include(":app")
+include(":app", ":phone")

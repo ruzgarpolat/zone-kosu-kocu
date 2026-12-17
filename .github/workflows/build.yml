@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # APK'ları "son-surum" sürümüne yüklemek için
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -32,7 +34,19 @@ jobs:
           }
         env:
           SIGNING_KEYSTORE: ${{ github.workspace }}/signing.keystore
+      - run: |
+          cp app/build/outputs/apk/debug/app-debug.apk zonekocu-saat.apk
+          cp phone/build/outputs/apk/debug/phone-debug.apk zonekocu-telefon.apk
       - uses: actions/upload-artifact@v4
         with:
           name: zonekocu-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            zonekocu-saat.apk
+            zonekocu-telefon.apk
+      # Telefondan giriş yapmadan indirilebilsin diye sabit bir sürüme yüklenir
+      - if: github.ref == 'refs/heads/main'
+        run: |
+          gh release view son-surum >/dev/null 2>&1 || gh release create son-surum --title "Son sürüm" --notes "Her derlemede güncellenir. Saat: zonekocu-saat.apk, telefon: zonekocu-telefon.apk" --prerelease
+          gh release upload son-surum zonekocu-saat.apk zonekocu-telefon.apk --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
