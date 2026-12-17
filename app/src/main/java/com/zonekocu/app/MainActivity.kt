@@ -149,7 +149,7 @@ fun App(ambient: MutableState<Boolean>, quickstart: MutableState<Boolean>) {
         if (!quickstart.value) return@LaunchedEffect
         quickstart.value = false
         if (!run.running) {
-            start(r?.let { nextWorkout(it, weekNumber(Prefs.startMonday(ctx), LocalDate.now()), Prefs.runs(ctx)) } ?: workout(Kind.FREE, 1))
+            start(workout(Kind.FREE, 1)) // Strava'dan gelince hedef zone yok, sadece takip
         }
     }
 
@@ -393,13 +393,6 @@ fun weekItems(r: Runner, week: Int): List<Workout> {
 fun weekDone(items: List<Workout>, runs: List<RunRecord>): List<Boolean> {
     val monday = mondayOf(LocalDate.now()).toEpochDay()
     return doneFlags(items, runs.filter { it.day >= monday && it.ms >= 5 * 60_000 && it.kind != Kind.FREE }.map { it.kind })
-}
-
-/** Bu haftanın sıradaki koşusu; hafta bittiyse serbest koşu */
-fun nextWorkout(r: Runner, week: Int, runs: List<RunRecord>): Workout {
-    val items = weekItems(r, week)
-    val done = weekDone(items, runs)
-    return items.indices.firstOrNull { !done[it] }?.let { items[it] } ?: workout(Kind.FREE, week)
 }
 
 /** Health Connect'e kayıt ve başka uygulamada koşu başlayınca haber verme */
