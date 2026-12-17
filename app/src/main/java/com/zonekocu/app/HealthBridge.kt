@@ -108,8 +108,9 @@ class ExerciseWatcher : PassiveListenerService() {
             NotificationCompat.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .setContentTitle("Koşu başladı")
-                .setContentText("Zone takibini başlatmak için dokun")
+                .setContentText("Zone takibi başlıyor")
                 .setContentIntent(open)
+                .setFullScreenIntent(open, true) // izin varsa Android uygulamayı kendisi açar, koşu hemen başlar
                 .setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_WORKOUT)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
