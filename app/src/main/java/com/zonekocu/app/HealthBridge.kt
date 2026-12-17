@@ -48,7 +48,7 @@ object HealthWrite {
         PERMS.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
 
     fun requestIntent() = Intent("android.health.connect.action.REQUEST_HEALTH_PERMISSIONS")
-        .putExtra(Intent.EXTRA_PERMISSION_NAMES, PERMS)
+        .putExtra("android.intent.extra.PERMISSION_NAMES", PERMS) // Intent.EXTRA_PERMISSION_NAMES gizli API
 
     fun save(ctx: Context, title: String, start: Instant, end: Instant, meters: Double, hr: List<Pair<Instant, Int>>) {
         if (Build.VERSION.SDK_INT < 34 || !granted(ctx)) return
