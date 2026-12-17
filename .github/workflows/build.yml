@@ -23,7 +23,13 @@ jobs:
           path: signing.keystore
           key: signing-key-v1
       - run: test -f signing.keystore || keytool -genkeypair -keystore signing.keystore -storepass zonekocu -keypass zonekocu -alias zonekocu -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ZoneKocu"
-      - run: gradle testDebugUnitTest assembleDebug
+      # Hata satırları açık API'den okunabilsin diye ek açıklama (annotation) olarak da yazılır
+      - run: |
+          set -o pipefail
+          gradle testDebugUnitTest assembleDebug 2>&1 | tee build.log || {
+            grep -E "^e: |What went wrong|Could not|requires|> " build.log | head -30 | while IFS= read -r l; do echo "::error::$l"; done
+            exit 1
+          }
         env:
           SIGNING_KEYSTORE: ${{ github.workspace }}/signing.keystore
       - uses: actions/upload-artifact@v4
