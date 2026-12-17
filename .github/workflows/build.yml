@@ -29,7 +29,7 @@ jobs:
       - run: |
           set -o pipefail
           gradle testDebugUnitTest assembleDebug 2>&1 | tee build.log || {
-            grep -v "> Task" build.log | grep -E -A4 "^e: |What went wrong|FAILED|error:" | head -40 | while IFS= read -r l; do echo "::error::$l"; done
+            grep -v "> Task" build.log | grep -E -A8 "^e: |What went wrong|FAILED|error:|Could not" | head -60 | while IFS= read -r l; do echo "::error::$l"; done
             exit 1
           }
         env:
