@@ -92,9 +92,18 @@ class ExerciseWatcher : PassiveListenerService() {
     }
 
     override fun onUserActivityInfoReceived(info: UserActivityInfo) {
-        if (info.userActivityState != UserActivityState.USER_ACTIVITY_EXERCISE) return
+        val prefs = getSharedPreferences("zonekocu", MODE_PRIVATE)
+        if (info.userActivityState != UserActivityState.USER_ACTIVITY_EXERCISE) {
+            // Strava'nın koşusu bitti: onunla açtığımız koşuyu da bitir (elle başlatılanlara dokunma)
+            if (prefs.getBoolean("autoRun", false)) {
+                prefs.edit().putBoolean("autoRun", false).apply()
+                if (RunService.ui.value.running) RunService.stop(this)
+            }
+            return
+        }
         if (RunService.ui.value.running) return // zaten bizim koşu sürüyor
         if (info.exerciseInfo?.exerciseType?.let { it in RUNS } == false) return
+        prefs.edit().putBoolean("autoRun", true).apply()
         val channel = "watch"
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(channel, "Koşu başladı", NotificationManager.IMPORTANCE_HIGH))
