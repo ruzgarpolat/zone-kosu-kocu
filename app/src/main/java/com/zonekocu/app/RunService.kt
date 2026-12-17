@@ -105,6 +105,9 @@ class RunService : Service(), SensorEventListener, LocationListener {
     private var lastLoc: Location? = null
     private var speed = 0.0 // m/sn, yumuşatılmış
     private var kmDone = false
+    private val startedAt = java.time.Instant.now()
+    private val hrSamples = mutableListOf<Pair<java.time.Instant, Int>>() // Health Connect için, ~5 sn'de bir
+    private var lastSample = 0L
 
     private val tick = object : Runnable {
         override fun run() {
@@ -226,6 +229,10 @@ class RunService : Service(), SensorEventListener, LocationListener {
             return
         }
         val now = SystemClock.elapsedRealtime()
+        if (now - lastSample >= 5000) {
+            hrSamples += java.time.Instant.now() to hr
+            lastSample = now
+        }
         val zone = profile.zoneOf(hr)
         if (!paused) {
             val target = ui.value.target
@@ -271,7 +278,10 @@ class RunService : Service(), SensorEventListener, LocationListener {
                 pctTarget = stats.percentInTarget,
                 zoneMs = stats.msInZone.toList(),
             )
-            if (r.ms >= 60_000) Prefs.addRun(this, r) // yanlışlıkla başlatılanlar geçmişi kirletmesin
+            if (r.ms >= 60_000) { // yanlışlıkla başlatılanlar geçmişi kirletmesin
+                Prefs.addRun(this, r)
+                HealthWrite.save(this, "Zone Koçu · ${workout.kind.title}", startedAt, java.time.Instant.now(), meters, hrSamples.toList())
+            }
             ui.value = ui.value.copy(running = false, summary = r)
         }
         super.onDestroy()
@@ -300,6 +310,10 @@ object Prefs {
             months = it.getInt("months", 3),
         )
     }
+
+    fun watchOthers(ctx: Context) = prefs(ctx).getBoolean("watchOthers", false)
+
+    fun setWatchOthers(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean("watchOthers", on).apply()
 
     fun startMonday(ctx: Context): LocalDate = LocalDate.ofEpochDay(prefs(ctx).getLong("start", 0))
 

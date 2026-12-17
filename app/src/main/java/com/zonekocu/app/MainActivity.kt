@@ -37,6 +37,9 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.health.connect.client.PermissionController
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,10 +90,18 @@ class MainActivity : ComponentActivity() {
         },
     )
 
+    private val quickstart = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         lifecycle.addObserver(ambientObserver)
-        setContent { MaterialTheme { App(ambient) } }
+        quickstart.value = intent?.getBooleanExtra("quickstart", false) == true
+        setContent { MaterialTheme { App(ambient, quickstart) } }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("quickstart", false)) quickstart.value = true
     }
 }
 
@@ -113,7 +124,7 @@ private fun km2(m: Double) = String.format(Locale("tr"), "%.2f", m / 1000)
 private fun pace(sec: Int) = if (sec <= 0 || sec > 20 * 60) "--:--" else "%d:%02d".format(sec / 60, sec % 60)
 
 @Composable
-fun App(ambient: MutableState<Boolean>) {
+fun App(ambient: MutableState<Boolean>, quickstart: MutableState<Boolean>) {
     val ctx = LocalContext.current
     val run by RunService.ui.collectAsState()
     var profile by remember { mutableStateOf(Prefs.profile(ctx)) }
@@ -136,6 +147,14 @@ fun App(ambient: MutableState<Boolean>) {
         ask.launch(perms)
     }
     val r = runner
+
+    LaunchedEffect(quickstart.value) {
+        if (!quickstart.value) return@LaunchedEffect
+        quickstart.value = false
+        if (!run.running) {
+            start(r?.let { nextWorkout(it, weekNumber(Prefs.startMonday(ctx), LocalDate.now()), Prefs.runs(ctx)) } ?: workout(Kind.FREE, 1))
+        }
+    }
 
     BackHandler(enabled = !run.running && run.summary == null && screen != "home" && r != null) { screen = "home" }
 
@@ -160,6 +179,7 @@ fun App(ambient: MutableState<Boolean>) {
             val runs = remember(runsVersion) { Prefs.runs(ctx) }
             HomeScreen(
                 r = r!!,
+                links = { Links() },
                 week = weekNumber(Prefs.startMonday(ctx), LocalDate.now()),
                 runs = runs,
                 p = profile,
@@ -297,14 +317,19 @@ fun RouteResult(r: Runner, onDone: (Runner) -> Unit, onBackToGoal: () -> Unit) {
 // ---------- Ana ekran ----------
 
 @Composable
-fun HomeScreen(r: Runner, week: Int, runs: List<RunRecord>, p: HrProfile, onStart: (Workout) -> Unit, go: (String) -> Unit) {
+fun HomeScreen(
+    r: Runner,
+    links: @Composable () -> Unit,
+    week: Int,
+    runs: List<RunRecord>,
+    p: HrProfile,
+    onStart: (Workout) -> Unit,
+    go: (String) -> Unit,
+) {
     val rt = route(r)
     val finished = week > rt.weeks.size
-    val w = rt.weeks[(week - 1).coerceAtMost(rt.weeks.size - 1)]
-    val items = sessions(r, w, week)
-    val monday = mondayOf(LocalDate.now()).toEpochDay()
-    val doneKinds = runs.filter { it.day >= monday && it.ms >= 5 * 60_000 && it.kind != Kind.FREE }.map { it.kind }
-    val done = doneFlags(items, doneKinds)
+    val items = weekItems(r, week)
+    val done = weekDone(items, runs)
     val next = items.indices.firstOrNull { !done[it] }?.let { items[it] }
     val groups = items.indices.groupBy { items[it].kind }
 
@@ -349,6 +374,7 @@ fun HomeScreen(r: Runner, week: Int, runs: List<RunRecord>, p: HrProfile, onStar
         }
         item { ListRow("Hedefi değiştir") { go("setup") } }
         item { ListRow("Nabız ayarları", "Maks ${p.max} · Dinlenme ${p.rest}") { go("hr") } }
+        item { links() }
         runs.lastOrNull()?.let { last ->
             item {
                 Label(
@@ -356,6 +382,59 @@ fun HomeScreen(r: Runner, week: Int, runs: List<RunRecord>, p: HrProfile, onStar
                     11.sp,
                     DIM,
                 )
+            }
+        }
+    }
+}
+
+fun weekItems(r: Runner, week: Int): List<Workout> {
+    val rt = route(r)
+    return sessions(r, rt.weeks[(week - 1).coerceIn(0, rt.weeks.size - 1)], week)
+}
+
+fun weekDone(items: List<Workout>, runs: List<RunRecord>): List<Boolean> {
+    val monday = mondayOf(LocalDate.now()).toEpochDay()
+    return doneFlags(items, runs.filter { it.day >= monday && it.ms >= 5 * 60_000 && it.kind != Kind.FREE }.map { it.kind })
+}
+
+/** Bu haftanın sıradaki koşusu; hafta bittiyse serbest koşu */
+fun nextWorkout(r: Runner, week: Int, runs: List<RunRecord>): Workout {
+    val items = weekItems(r, week)
+    val done = weekDone(items, runs)
+    return items.indices.firstOrNull { !done[it] }?.let { items[it] } ?: workout(Kind.FREE, week)
+}
+
+/** Health Connect'e kayıt ve başka uygulamada koşu başlayınca haber verme */
+@Composable
+fun Links() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var hc by remember { mutableStateOf<Boolean?>(null) }
+    var watch by remember { mutableStateOf(Prefs.watchOthers(ctx)) }
+    LaunchedEffect(Unit) { hc = if (HealthWrite.available(ctx)) HealthWrite.granted(ctx) else null }
+    val askHc = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
+        hc = got.containsAll(HealthWrite.PERMS)
+    }
+    val askActivity = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) {
+            ExerciseWatcher.register(ctx)
+            Prefs.setWatchOthers(ctx, true)
+            watch = true
+        }
+    }
+    Column {
+        if (HealthWrite.available(ctx)) {
+            ListRow("Health Connect'e kaydet", if (hc == true) "Açık" else "Kapalı · açmak için dokun") {
+                if (hc != true) askHc.launch(HealthWrite.PERMS) else scope.launch { hc = HealthWrite.granted(ctx) }
+            }
+        }
+        ListRow("Strava vb. başlayınca haber ver", if (watch) "Açık" else "Kapalı") {
+            if (watch) {
+                ExerciseWatcher.unregister(ctx)
+                Prefs.setWatchOthers(ctx, false)
+                watch = false
+            } else {
+                askActivity.launch(Manifest.permission.ACTIVITY_RECOGNITION)
             }
         }
     }
