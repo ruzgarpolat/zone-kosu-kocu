@@ -408,7 +408,8 @@ fun Links() {
     val ctx = LocalContext.current
     var hc by remember { mutableStateOf(HealthWrite.granted(ctx)) }
     var watch by remember { mutableStateOf(Prefs.watchOthers(ctx)) }
-    val askHc = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    // Android 14+: normal izin isteği sistemce Health Connect ekranına yönlendirilir
+    val askHc = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         hc = HealthWrite.granted(ctx)
     }
     val askActivity = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -421,7 +422,7 @@ fun Links() {
     Column {
         if (HealthWrite.available()) {
             ListRow("Health Connect'e kaydet", if (hc) "Açık" else "Kapalı · açmak için dokun") {
-                if (!hc) askHc.launch(HealthWrite.requestIntent())
+                if (!hc) askHc.launch(HealthWrite.PERMS)
             }
         }
         ListRow("Strava vb. başlayınca haber ver", if (watch) "Açık" else "Kapalı") {
