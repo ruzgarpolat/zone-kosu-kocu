@@ -37,9 +37,6 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.health.connect.client.PermissionController
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -409,12 +406,10 @@ fun nextWorkout(r: Runner, week: Int, runs: List<RunRecord>): Workout {
 @Composable
 fun Links() {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var hc by remember { mutableStateOf<Boolean?>(null) }
+    var hc by remember { mutableStateOf(HealthWrite.granted(ctx)) }
     var watch by remember { mutableStateOf(Prefs.watchOthers(ctx)) }
-    LaunchedEffect(Unit) { hc = if (HealthWrite.available(ctx)) HealthWrite.granted(ctx) else null }
-    val askHc = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { got ->
-        hc = got.containsAll(HealthWrite.PERMS)
+    val askHc = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        hc = HealthWrite.granted(ctx)
     }
     val askActivity = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) {
@@ -424,9 +419,9 @@ fun Links() {
         }
     }
     Column {
-        if (HealthWrite.available(ctx)) {
-            ListRow("Health Connect'e kaydet", if (hc == true) "Açık" else "Kapalı · açmak için dokun") {
-                if (hc != true) askHc.launch(HealthWrite.PERMS) else scope.launch { hc = HealthWrite.granted(ctx) }
+        if (HealthWrite.available()) {
+            ListRow("Health Connect'e kaydet", if (hc) "Açık" else "Kapalı · açmak için dokun") {
+                if (!hc) askHc.launch(HealthWrite.requestIntent())
             }
         }
         ListRow("Strava vb. başlayınca haber ver", if (watch) "Açık" else "Kapalı") {

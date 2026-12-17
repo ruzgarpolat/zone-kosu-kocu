@@ -7,62 +7,75 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.health.connect.client.HealthConnectClient
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.DistanceRecord
-import androidx.health.connect.client.records.ExerciseSessionRecord
-import androidx.health.connect.client.records.HeartRateRecord
-import androidx.health.connect.client.records.metadata.Device
-import androidx.health.connect.client.records.metadata.Metadata
-import androidx.health.connect.client.units.Length
+import android.content.pm.PackageManager
+import android.health.connect.HealthConnectException
+import android.health.connect.HealthConnectManager
+import android.health.connect.InsertRecordsResponse
+import android.health.connect.datatypes.Device
+import android.health.connect.datatypes.DistanceRecord
+import android.health.connect.datatypes.ExerciseSessionRecord
+import android.health.connect.datatypes.ExerciseSessionType
+import android.health.connect.datatypes.HeartRateRecord
+import android.health.connect.datatypes.Metadata
+import android.health.connect.datatypes.Record
+import android.health.connect.datatypes.units.Length
+import android.os.Build
+import android.os.OutcomeReceiver
+import androidx.core.content.ContextCompat
 import androidx.health.services.client.HealthServices
 import androidx.health.services.client.PassiveListenerService
 import androidx.health.services.client.data.ExerciseType
 import androidx.health.services.client.data.PassiveListenerConfig
 import androidx.health.services.client.data.UserActivityInfo
 import androidx.health.services.client.data.UserActivityState
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 
-/** Biten koşuyu saatteki Health Connect'e yazar (telefona geçip geçmediği deneniyor) */
+/**
+ * Biten koşuyu saatteki Health Connect'e yazar. Jetpack istemcisi saatte "yok" dediği için
+ * doğrudan Android 14+ platform API'si kullanılıyor.
+ */
 object HealthWrite {
-    val PERMS = setOf(
-        HealthPermission.getWritePermission(ExerciseSessionRecord::class),
-        HealthPermission.getWritePermission(DistanceRecord::class),
-        HealthPermission.getWritePermission(HeartRateRecord::class),
+    val PERMS = arrayOf(
+        "android.permission.health.WRITE_EXERCISE",
+        "android.permission.health.WRITE_DISTANCE",
+        "android.permission.health.WRITE_HEART_RATE",
     )
 
-    fun available(ctx: Context) = HealthConnectClient.getSdkStatus(ctx) == HealthConnectClient.SDK_AVAILABLE
+    fun available() = Build.VERSION.SDK_INT >= 34
 
-    suspend fun granted(ctx: Context) =
-        available(ctx) && HealthConnectClient.getOrCreate(ctx).permissionController.getGrantedPermissions().containsAll(PERMS)
+    fun granted(ctx: Context) = available() &&
+        PERMS.all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+
+    fun requestIntent() = Intent("android.health.connect.action.REQUEST_HEALTH_PERMISSIONS")
+        .putExtra(Intent.EXTRA_PERMISSION_NAMES, PERMS)
 
     fun save(ctx: Context, title: String, start: Instant, end: Instant, meters: Double, hr: List<Pair<Instant, Int>>) {
+        if (Build.VERSION.SDK_INT < 34 || !granted(ctx)) return
         val app = ctx.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                if (!granted(app)) return@launch
-                val zone = ZoneId.systemDefault().rules.getOffset(start)
-                fun meta() = Metadata.activelyRecorded(Device(type = Device.TYPE_WATCH))
-                val records = buildList {
-                    add(
-                        ExerciseSessionRecord(
-                            startTime = start, startZoneOffset = zone, endTime = end, endZoneOffset = zone,
-                            exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_RUNNING, title = title, metadata = meta(),
-                        ),
-                    )
-                    if (meters > 0) {
-                        add(DistanceRecord(start, zone, end, zone, Length.meters(meters), meta()))
-                    }
-                    val samples = hr.filter { it.first in start..end }.map { HeartRateRecord.Sample(it.first, it.second.toLong()) }
-                    if (samples.isNotEmpty()) add(HeartRateRecord(start, zone, end, zone, samples, meta()))
-                }
-                HealthConnectClient.getOrCreate(app).insertRecords(records)
-            }.onFailure { Log.w("zonekocu", "Health Connect'e yazılamadı", it) }
-        }
+        runCatching {
+            val hc = app.getSystemService(HealthConnectManager::class.java) ?: return
+            fun meta() = Metadata.Builder()
+                .setDevice(Device.Builder().setType(Device.DEVICE_TYPE_WATCH).build())
+                .setRecordingMethod(Metadata.RECORDING_METHOD_ACTIVELY_RECORDED)
+                .build()
+            val records = buildList<Record> {
+                add(
+                    ExerciseSessionRecord.Builder(meta(), start, end, ExerciseSessionType.EXERCISE_SESSION_TYPE_RUNNING)
+                        .setTitle(title).build(),
+                )
+                if (meters > 0) add(DistanceRecord.Builder(meta(), start, end, Length.fromMeters(meters)).build())
+                val samples = hr.filter { it.first in start..end }.map { HeartRateRecord.HeartRateSample(it.second.toLong(), it.first) }
+                if (samples.isNotEmpty()) add(HeartRateRecord.Builder(meta(), start, end, samples).build())
+            }
+            hc.insertRecords(
+                records, app.mainExecutor,
+                object : OutcomeReceiver<InsertRecordsResponse, HealthConnectException> {
+                    override fun onResult(r: InsertRecordsResponse) { Log.i("zonekocu", "Health Connect'e yazıldı: ${r.records.size}") }
+                    override fun onError(e: HealthConnectException) { Log.w("zonekocu", "Health Connect'e yazılamadı", e) }
+                },
+            )
+        }.onFailure { Log.w("zonekocu", "Health Connect'e yazılamadı", it) }
     }
 }
 
