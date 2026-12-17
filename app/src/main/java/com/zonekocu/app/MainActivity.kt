@@ -328,6 +328,7 @@ fun HomeScreen(
 ) {
     val rt = route(r)
     val finished = week > rt.weeks.size
+    val w = rt.weeks[(week - 1).coerceIn(0, rt.weeks.size - 1)]
     val items = weekItems(r, week)
     val done = weekDone(items, runs)
     val next = items.indices.firstOrNull { !done[it] }?.let { items[it] }

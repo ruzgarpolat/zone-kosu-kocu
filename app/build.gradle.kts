@@ -44,5 +44,6 @@ dependencies {
     implementation("androidx.wear:wear:1.3.0")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("androidx.health:health-services-client:1.1.0-rc02")
+    implementation("com.google.guava:guava:33.3.1-android")
     testImplementation("junit:junit:4.13.2")
 }
